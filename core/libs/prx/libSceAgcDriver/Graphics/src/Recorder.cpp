@@ -44,6 +44,7 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_spv.h"
 #include "BdaAbi.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/HeadsetQueue.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/QueueSubmitter.hpp"
 #include <algorithm>
 #include <array>
@@ -6128,6 +6129,7 @@ void Recorder::Submit() {
                 VkResult idle;
                 {
                     const QueueAccess access(context.queue);
+                    std::lock_guard headsetLock(HeadsetQueueMutex());
                     idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
                 }
                 if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
@@ -6802,6 +6804,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
                 VkResult idle;
                 {
                     const QueueAccess access(context.queue);
+                    std::lock_guard headsetLock(HeadsetQueueMutex());
                     idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
                 }
                 if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) std::terminate();
@@ -6875,6 +6878,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             VkResult idle;
             {
                 const QueueAccess access(context.queue);
+                std::lock_guard headsetLock(HeadsetQueueMutex());
                 idle = context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
             }
             Check(idle, "vkDeviceWaitIdle after recorder fence failure");
