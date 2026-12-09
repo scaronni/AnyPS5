@@ -78,6 +78,9 @@ struct Runtime {
     XrAction secondary = XR_NULL_HANDLE;
     XrAction menu = XR_NULL_HANDLE;
     XrAction haptic = XR_NULL_HANDLE;
+    bool eyeGaze = false;
+    XrAction gaze = XR_NULL_HANDLE;
+    XrSpace gazeSpace = XR_NULL_HANDLE;
     std::array<XrSpace, 2> gripSpaces{};
     std::array<XrSpace, 2> aimSpaces{};
     std::int64_t swapchainFormat = 0;
@@ -417,6 +420,25 @@ bool CreateInput(Runtime& rt) {
         {rt.secondary, "/user/hand/left/input/b/click"}, {rt.secondary, "/user/hand/right/input/b/click"},
         {rt.haptic, "/user/hand/left/output/haptic"}, {rt.haptic, "/user/hand/right/output/haptic"}});
     if (!touch && !index) return false;
+    if (rt.eyeGaze) {
+        XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
+        std::snprintf(info.actionName, sizeof(info.actionName), "eye_gaze");
+        std::snprintf(info.localizedActionName, sizeof(info.localizedActionName), "Eye gaze");
+        info.actionType = XR_ACTION_TYPE_POSE_INPUT;
+        const XrActionSuggestedBinding binding{rt.gaze, XR_NULL_PATH};
+        if (Check(rt.xrCreateAction(rt.actionSet, &info, &rt.gaze), "xrCreateAction eye gaze")) {
+            const XrActionSuggestedBinding gazeBinding{rt.gaze, Path(rt, "/user/eyes_ext/input/gaze_ext/pose")};
+            XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+            suggested.interactionProfile = Path(rt, "/interaction_profiles/ext/eye_gaze_interaction");
+            suggested.countSuggestedBindings = 1;
+            suggested.suggestedBindings = &gazeBinding;
+            XrActionSpaceCreateInfo spaceInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            spaceInfo.action = rt.gaze;
+            spaceInfo.poseInActionSpace.orientation.w = 1.0f;
+            if (!Check(rt.xrSuggestInteractionProfileBindings(rt.instance, &suggested), "eye gaze bindings") || !Check(rt.xrCreateActionSpace(rt.session, &spaceInfo, &rt.gazeSpace), "xrCreateActionSpace eye gaze")) rt.gazeSpace = XR_NULL_HANDLE;
+        }
+        static_cast<void>(binding);
+    }
     for (std::size_t hand = 0; hand < rt.hands.size(); ++hand) {
         XrActionSpaceCreateInfo spaceInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
         spaceInfo.subactionPath = rt.hands[hand];
@@ -496,6 +518,19 @@ void ReadInput(Runtime& rt, XrTime time) {
     }
 }
 
+void ReadGaze(Runtime& rt, XrTime time) {
+    if (rt.gazeSpace == XR_NULL_HANDLE) return;
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    constexpr XrSpaceLocationFlags valid = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    if (XR_FAILED(rt.xrLocateSpace(rt.gazeSpace, rt.viewSpace, time, &location)) || (location.locationFlags & valid) != valid) {
+        Hmd::SetGaze(nullptr);
+        return;
+    }
+    const auto& q = location.pose.orientation;
+    const float direction[3] = {-2.0f * (q.x * q.z + q.w * q.y), -2.0f * (q.y * q.z - q.w * q.x), -(1.0f - 2.0f * (q.x * q.x + q.y * q.y))};
+    Hmd::SetGaze(direction);
+}
+
 void FrameLoop(std::stop_token stop, Runtime* rt) {
     bool sessionRunning = false;
     bool visible = false;
@@ -535,6 +570,7 @@ void FrameLoop(std::stop_token stop, Runtime* rt) {
         XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
         if (!Check(rt->xrBeginFrame(rt->session, &beginInfo), "xrBeginFrame")) return;
         ReadInput(*rt, frame.predictedDisplayTime);
+        ReadGaze(*rt, frame.predictedDisplayTime);
         if (frame.shouldRender && visible) {
             if (!RenderBlackFrame(*rt, frame)) return;
         } else {
@@ -589,12 +625,13 @@ bool Prepare() {
         APS5_LOG_OUT("[openxr] the runtime has no %s", XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
         return false;
     }
-    const char* enabled[] = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
+    const bool eyeGazeOffered = std::any_of(extensions.begin(), extensions.end(), [](const auto& item) { return std::strcmp(item.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME) == 0; });
+    const char* enabled[] = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME};
     XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(info.applicationInfo.applicationName, "AnyPS5", XR_MAX_APPLICATION_NAME_SIZE - 1);
     std::strncpy(info.applicationInfo.engineName, "AnyPS5", XR_MAX_ENGINE_NAME_SIZE - 1);
     info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-    info.enabledExtensionCount = 1;
+    info.enabledExtensionCount = eyeGazeOffered ? 2 : 1;
     info.enabledExtensionNames = enabled;
     if (const XrResult result = create(&info, &rt->instance); XR_FAILED(result)) {
         APS5_LOG_OUT("[openxr] xrCreateInstance failed (%d): is the headset connected and the runtime running?", static_cast<int>(result));
@@ -617,8 +654,12 @@ bool Prepare() {
         DestroyRuntime(rt.release());
         return false;
     }
+    XrSystemEyeGazeInteractionPropertiesEXT eyeGazeProperties{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
     XrSystemProperties system{XR_TYPE_SYSTEM_PROPERTIES};
+    if (eyeGazeOffered) system.next = &eyeGazeProperties;
     if (XR_SUCCEEDED(rt->xrGetSystemProperties(rt->instance, rt->system, &system))) APS5_LOG_OUT("[openxr] system %s", system.systemName);
+    rt->eyeGaze = eyeGazeOffered && eyeGazeProperties.supportsEyeGazeInteraction;
+    APS5_LOG_OUT("[openxr] eye tracking %s", rt->eyeGaze ? "available" : "unavailable");
     XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
     if (!Check(rt->xrGetVulkanGraphicsRequirementsKHR(rt->instance, rt->system, &requirements), "xrGetVulkanGraphicsRequirementsKHR")) {
         DestroyRuntime(rt.release());
@@ -716,6 +757,7 @@ void DestroyRuntime(Runtime* rt) {
         for (auto& eye : rt->eyes) {
             if (eye.swapchain != XR_NULL_HANDLE) rt->xrDestroySwapchain(eye.swapchain);
         }
+        if (rt->gazeSpace != XR_NULL_HANDLE) rt->xrDestroySpace(rt->gazeSpace);
         for (const auto space : rt->gripSpaces) if (space != XR_NULL_HANDLE) rt->xrDestroySpace(space);
         for (const auto space : rt->aimSpaces) if (space != XR_NULL_HANDLE) rt->xrDestroySpace(space);
         if (rt->viewSpace != XR_NULL_HANDLE) rt->xrDestroySpace(rt->viewSpace);

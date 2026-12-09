@@ -223,6 +223,12 @@ int APS5_VABI sceHmd2GazeGetResult(const Hmd2::GazeResultParameter* param, Hmd2:
 }
 
 int APS5_VABI sceHmd2GazeGetResultForFoveatedRendering(const Hmd2::GazeResultParameter* param, Hmd2::FoveatedRenderingResult* result) {
+    float direction[3];
+    if (param != nullptr && result != nullptr && AgcDriverHmdGaze_nid_no_patch(direction)) {
+        result->status = 0;
+        std::memcpy(result->direction, direction, sizeof(direction));
+        return 0;
+    }
     const std::int32_t status = Hmd2GazeHandle(param, result, 0x18, __func__);
     if (status != Hmd2::InvalidHandle) return status;
     Hmd2StoreInvalidGaze(reinterpret_cast<std::byte*>(result), 8);

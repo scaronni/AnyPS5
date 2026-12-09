@@ -16,6 +16,7 @@ std::optional<std::uint32_t> latest;
 std::optional<HeadPoses> headPoses;
 std::array<std::optional<AgcDriverHmdController>, 2> controllers;
 std::array<std::atomic<float>, 2> haptics{};
+std::optional<std::array<float, 3>> gaze;
 
 }
 
@@ -43,6 +44,12 @@ void SetController(std::uint32_t hand, const AgcDriverHmdController& state) {
     if (hand >= controllers.size()) return;
     std::lock_guard lock(mutex);
     controllers[hand] = state;
+}
+
+void SetGaze(const float* direction) {
+    std::lock_guard lock(mutex);
+    if (direction == nullptr) gaze.reset();
+    else gaze = std::array<float, 3>{direction[0], direction[1], direction[2]};
 }
 
 float TakeHaptic(std::uint32_t hand) {
@@ -103,4 +110,11 @@ extern "C" bool AgcDriverHmdController_nid_no_patch(std::uint32_t hand, AgcDrive
 
 extern "C" void AgcDriverHmdHaptic_nid_no_patch(std::uint32_t hand, float amplitude) {
     if (hand < AgcDriver::Hmd::haptics.size()) AgcDriver::Hmd::haptics[hand] = amplitude;
+}
+
+extern "C" bool AgcDriverHmdGaze_nid_no_patch(float* direction) {
+    std::lock_guard lock(AgcDriver::Hmd::mutex);
+    if (direction == nullptr || !AgcDriver::Hmd::gaze) return false;
+    std::copy_n(AgcDriver::Hmd::gaze->begin(), 3, direction);
+    return true;
 }
