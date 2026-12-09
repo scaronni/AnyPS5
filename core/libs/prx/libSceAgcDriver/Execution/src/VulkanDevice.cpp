@@ -21,6 +21,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/OpenXr.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
@@ -1815,6 +1816,22 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
             state->swapchainColorSpaces = true;
         }
     }
+    if (OpenXr::Requested() && OpenXr::Prepare()) {
+        std::uint32_t xrAvailableCount = 0;
+        const auto xrEnumerateExtensions = state->InstanceFunction<PFN_vkEnumerateInstanceExtensionProperties>("vkEnumerateInstanceExtensionProperties");
+        check(xrEnumerateExtensions(nullptr, &xrAvailableCount, nullptr), "vkEnumerateInstanceExtensionProperties");
+        std::vector<VkExtensionProperties> xrAvailable(xrAvailableCount);
+        check(xrEnumerateExtensions(nullptr, &xrAvailableCount, xrAvailable.data()), "vkEnumerateInstanceExtensionProperties");
+        for (const auto& name : OpenXr::InstanceExtensions()) {
+            const auto named = [&](const auto& item) { return name == item; };
+            if (std::any_of(instanceExtensions.begin(), instanceExtensions.end(), named)) continue;
+            if (std::none_of(xrAvailable.begin(), xrAvailable.end(), [&](const auto& item) { return name == item.extensionName; })) {
+                APS5_LOG_OUT("[openxr] Vulkan instance extension %s is not offered by the loader", name.c_str());
+                continue;
+            }
+            instanceExtensions.push_back(name.c_str());
+        }
+    }
 #ifdef __APPLE__
     instanceExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     create.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
@@ -1839,6 +1856,8 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     std::vector<VkPhysicalDevice> devices(count);
     check(enumerate(state->instance, &count, devices.data()), "vkEnumeratePhysicalDevices");
     devices.resize(count);
+    const VkPhysicalDevice openXrDevice = OpenXr::Prepared() ? OpenXr::PreferredPhysicalDevice(state->instance) : VK_NULL_HANDLE;
+    if (openXrDevice != VK_NULL_HANDLE) APS5_LOG_OUT("[openxr] the runtime wants physical device %p", reinterpret_cast<void*>(openXrDevice));
     VkPhysicalDevice selected = VK_NULL_HANDLE;
     std::uint32_t family = 0;
     int selectedRank = -1;
@@ -1873,6 +1892,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     const std::array<const char*, 1> presentationExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     for (std::size_t deviceIndex = 0; deviceIndex < devices.size(); ++deviceIndex) {
         const auto physical = devices[deviceIndex];
+        if (openXrDevice != VK_NULL_HANDLE && physical != openXrDevice) continue;
         VkPhysicalDeviceProperties properties{};
         state->InstanceFunction<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(physical, &properties);
         APS5_LOG_OUT("Physical device candidate=%p name=%s api=0x%x type=%d", reinterpret_cast<void*>(physical), properties.deviceName, properties.apiVersion, static_cast<int>(properties.deviceType));
@@ -2500,7 +2520,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     queueInfo.queueFamilyIndex = family;
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
-    const float priorities[3]{1.0f, 1.0f, 1.0f};
+    const float priorities[4]{1.0f, 1.0f, 1.0f, 1.0f};
 #ifdef _WIN32
     const bool settles = true;
 #else
@@ -2552,12 +2572,14 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     // instead of a GPU fault that loses the device.
     enabled.robustBufferAccess = available.robustBufferAccess;
     const auto plan = PlanDeviceQueues(queues, family, settles, available.sparseBinding == VK_TRUE, window != nullptr);
+    const bool xrQueue = OpenXr::Prepared() && family < queues.size() && queues[family].queueCount > plan.mainCount;
+    const std::uint32_t xrQueueIndex = plan.mainCount;
     const bool settleQueue = plan.settle;
     const auto settleFamily = plan.settleFamily;
     const auto settleIndex = plan.settleIndex;
     VkDeviceQueueCreateInfo queueInfos[3]{queueInfo, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}, {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
-    queueInfos[0].queueCount = plan.mainCount;
-    queueInfos[0].pQueuePriorities = plan.mainCount > 1 ? priorities : &priority;
+    queueInfos[0].queueCount = plan.mainCount + (xrQueue ? 1u : 0u);
+    queueInfos[0].pQueuePriorities = queueInfos[0].queueCount > 1 ? priorities : &priority;
     deviceInfo.queueCreateInfoCount = 1;
     const auto addQueue = [&](std::uint32_t queueFamily, std::uint32_t index) {
         for (std::uint32_t info = 1; info < deviceInfo.queueCreateInfoCount; ++info) {
@@ -2690,6 +2712,16 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     deviceInfo.pEnabledFeatures = &enabled;
     const char* calibratedTimestamps = !PerformanceTrace::Configured() ? nullptr : hasExtension(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ? VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME : hasExtension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ? VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME : nullptr;
     if (calibratedTimestamps != nullptr) deviceExtensions.push_back(calibratedTimestamps);
+    if (OpenXr::Prepared()) {
+        for (const auto& name : OpenXr::DeviceExtensions()) {
+            if (std::any_of(deviceExtensions.begin(), deviceExtensions.end(), [&](const char* item) { return name == item; })) continue;
+            if (!hasExtension(name.c_str())) {
+                APS5_LOG_OUT("[openxr] Vulkan device extension %s is not offered by the GPU", name.c_str());
+                continue;
+            }
+            deviceExtensions.push_back(name.c_str());
+        }
+    }
     deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size());
     deviceInfo.ppEnabledExtensionNames = deviceExtensions.data();
     if (state->meshShader) {
@@ -3027,6 +3059,16 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, settleFamily, settleIndex, &state->settleQueue);
     }
     if (state->sparseFamily != VK_QUEUE_FAMILY_IGNORED) state->DeviceFunction<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(state->device, state->sparseFamily, state->sparseIndex, &state->sparseQueue);
+    if (xrQueue && window != nullptr) {
+        OpenXr::SessionVulkan headset;
+        headset.instance = state->instance;
+        headset.physicalDevice = selected;
+        headset.device = state->device;
+        headset.queueFamily = family;
+        headset.queueIndex = xrQueueIndex;
+        headset.instanceProc = state->instanceProc;
+        if (!OpenXr::StartSession(headset)) APS5_LOG_OUT("[openxr] continuing without a headset", 0);
+    }
     if (checkpoints) state->checkpointMarker = state->DeviceFunction<PFN_vkCmdSetCheckpointNV>("vkCmdSetCheckpointNV");
     if (bufferMarkers) state->CreateMarkerBuffer();
     const bool queueCheckpoints = checkpoints || diagnosticCheckpoints;
