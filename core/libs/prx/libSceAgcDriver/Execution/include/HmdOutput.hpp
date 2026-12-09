@@ -40,6 +40,9 @@ inline constexpr std::uint32_t ControllerPrimary = 1;
 inline constexpr std::uint32_t ControllerSecondary = 2;
 inline constexpr std::uint32_t ControllerStickClick = 4;
 inline constexpr std::uint32_t ControllerMenu = 8;
+inline constexpr std::uint32_t ControllerBumper = 16;
+inline constexpr std::uint32_t ControllerFaceUp = 32;
+inline constexpr std::uint32_t ControllerFaceDown = 64;
 
 void SetHeadPoses(const HeadPoses& poses);
 bool GetHeadPoses(HeadPoses& poses);

@@ -69,26 +69,30 @@ bool FillVrFromHeadset(bool left, PadVrControllerData& state) {
     AgcDriverHmdController controller{};
     if (!AgcDriverHmdController_nid_no_patch(left ? 0 : 1, &controller)) return false;
     AgcDriverHmdController other{};
-    const bool otherMenu = !left && AgcDriverHmdController_nid_no_patch(0, &other) && (other.buttons & AgcDriver::Hmd::ControllerMenu) != 0;
+    const std::uint32_t otherButtons = AgcDriverHmdController_nid_no_patch(left ? 1 : 0, &other) ? other.buttons : 0u;
     enum : std::uint32_t { L3 = 0x2, R3 = 0x4, Options = 0x8, L2 = 0x100, R2 = 0x200, L1 = 0x400, R1 = 0x800, Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
     const auto bit = [](bool on, std::uint32_t button) { return on ? button : 0u; };
-    const bool primary = (controller.buttons & AgcDriver::Hmd::ControllerPrimary) != 0;
-    const bool secondary = (controller.buttons & AgcDriver::Hmd::ControllerSecondary) != 0;
-    const bool stickClick = (controller.buttons & AgcDriver::Hmd::ControllerStickClick) != 0;
-    const bool menu = (controller.buttons & AgcDriver::Hmd::ControllerMenu) != 0 || otherMenu;
+    const auto has = [&](std::uint32_t mask) { return (controller.buttons & mask) != 0; };
+    const auto otherHas = [&](std::uint32_t mask) { return (otherButtons & mask) != 0; };
+    using namespace AgcDriver::Hmd;
     static std::array<bool, 2> gripHeld{};
     static std::array<bool, 2> triggerHeld{};
     const std::size_t hand = left ? 0 : 1;
     gripHeld[hand] = controller.squeeze > (gripHeld[hand] ? 0.6f : 0.8f);
     triggerHeld[hand] = controller.trigger > (triggerHeld[hand] ? 0.6f : 0.8f);
     const bool grip = gripHeld[hand];
-    const bool trigger = triggerHeld[hand];
-    state.buttons = left
-        ? bit(primary, Square) | bit(secondary, Triangle) | bit(grip, L1) | bit(trigger, L2) | bit(stickClick, L3)
-        : bit(primary, Cross) | bit(secondary, Circle) | bit(grip, R1) | bit(trigger, R2) | bit(stickClick, R3) | bit(menu, Options);
+    const bool trigger = triggerHeld[hand] || has(ControllerBumper);
+    const float triggerValue = has(ControllerBumper) ? 1.0f : controller.trigger;
+    if (left) {
+        const bool square = has(ControllerPrimary) || has(ControllerFaceDown) || otherHas(ControllerFaceDown);
+        const bool triangle = has(ControllerSecondary) || has(ControllerFaceUp) || otherHas(ControllerFaceUp);
+        state.buttons = bit(square, Square) | bit(triangle, Triangle) | bit(grip, L1) | bit(trigger, L2) | bit(has(ControllerStickClick), L3);
+    } else {
+        state.buttons = bit(has(ControllerPrimary), Cross) | bit(has(ControllerSecondary), Circle) | bit(grip, R1) | bit(trigger, R2) | bit(has(ControllerStickClick), R3) | bit(has(ControllerMenu) || otherHas(ControllerMenu), Options);
+    }
     state.stick[0] = StickAxis(controller.stick[0]);
     state.stick[1] = StickAxis(-controller.stick[1]);
-    state.triggers[0] = static_cast<std::uint8_t>(std::clamp(controller.trigger * 255.0f, 0.0f, 255.0f));
+    state.triggers[left ? 0 : 1] = static_cast<std::uint8_t>(std::clamp(triggerValue * 255.0f, 0.0f, 255.0f));
     for (int i = 0; i < 4; ++i) state.orientation[i] = controller.grip[3 + i];
     if (controller.tracked == 0) state.orientation[3] = 1.0f;
     return true;
