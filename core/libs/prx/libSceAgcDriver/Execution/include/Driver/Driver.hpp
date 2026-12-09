@@ -35,6 +35,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include <span>
 #include <stop_token>
 #include <string>
@@ -105,6 +106,7 @@ public:
     void RegisterVideoOutput(std::uint32_t handle, const std::shared_ptr<IVideoOutput>& output);
     void UnregisterVideoOutput(std::uint32_t handle, const std::shared_ptr<IVideoOutput>& output);
     bool VideoOutputRegistered(std::uint32_t handle);
+    bool HmdBlit(const DisplayBuffer& buffer, std::span<const VkImage> eyes, std::uint32_t eyeWidth, std::uint32_t eyeHeight);
     void AttachWindow(const PresentationWindow& window);
     void Present(const PresentationWindow& window, const DisplayBuffer* buffer, const DisplayBuffer* plane, bool opaque, void (*gpuReady)(void*), void* context);
     void TracePresent(std::uint32_t width, std::uint32_t height);

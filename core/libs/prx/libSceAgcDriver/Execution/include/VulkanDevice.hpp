@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -318,6 +319,7 @@ public:
     bool PresentClear(std::uint32_t width, std::uint32_t height, bool opaque, const DisplayBuffer* plane = nullptr);
     void PresentPixels(std::uint32_t width, std::uint32_t height, std::span<const std::byte> pixels);
     bool PresentDisplayBuffer(const DisplayBuffer& buffer, const DisplayBuffer* plane = nullptr);
+    bool HmdBlit(const DisplayBuffer& buffer, std::span<const VkImage> eyes, std::uint32_t eyeWidth, std::uint32_t eyeHeight);
     double FinishPresent();
     void QueuePresent();
     bool PresentsOnOwnQueue() const;
