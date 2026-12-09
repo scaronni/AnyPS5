@@ -11,7 +11,7 @@
 #include "prx/libSceHmd/Hmd.hpp"
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libSceUserService/UserService.hpp"
-#include "prx/libSceAgcDriver/Execution/include/OpenXr.hpp"
+#include "prx/libSceAgcDriver/Execution/include/OpenXrSession.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include "SceTypes.hpp"
 
@@ -120,6 +120,7 @@ std::int32_t GetDeviceInformation(Hmd2::DeviceInformation* info) {
     }
     localInfo.status = Hmd2::DeviceStatus::NotDetected;
     if (AgcDriverOpenXrSessionActive_nid_no_patch()) {
+        localInfo.status = Hmd2::DeviceStatus::Ready;
         localInfo.hmuMount = 1;
         float poses[21];
         const bool tracked = AgcDriverHmdHeadPoses_nid_no_patch(poses);
@@ -160,8 +161,12 @@ Hmd2::SizeAlign APS5_VABI sceHmd2ReprojectionQuerySeeThroughBufferSizeAlign() {
 }
 
 std::int32_t APS5_VABI sceHmd2Initialize(const void* param) {
-    (void)param;
-    return Hmd::UnsupportedFeature;
+    if (!AgcDriverOpenXrHeadsetAvailable_nid_no_patch()) return Hmd::UnsupportedFeature;
+    std::lock_guard lock(stateMutex);
+    if (initialized) return Hmd2::AlreadyInitialized;
+    if (!param) return Hmd2::ParameterNull;
+    initialized = true;
+    return 0;
 }
 
 std::int32_t APS5_VABI sceHmd2GetFieldOfView(std::int32_t handle, Hmd2::FieldOfView* fieldOfView) {
@@ -193,9 +198,8 @@ std::int32_t APS5_VABI sceHmd2Close(std::int32_t handle) {
     return 0;
 }
 
-static std::int32_t Hmd2GazeHandle(const Hmd2::GazeResultParameter* param, const void* result, std::uint32_t resultSize, const char* name) {
+static std::int32_t Hmd2GazeCheck(const Hmd2::GazeResultParameter* param, const void* result, std::uint32_t resultSize, Hmd2::GazeResultParameter& localParam) {
     if (!param || !result) return Hmd2::ParameterNull;
-    Hmd2::GazeResultParameter localParam{};
     std::uint32_t size = 0;
     const int savedErrno = errno;
     const bool copied = GuestCopyIn_nid_no_patch(&localParam, param, sizeof(localParam)) &&
@@ -205,7 +209,6 @@ static std::int32_t Hmd2GazeHandle(const Hmd2::GazeResultParameter* param, const
     if (localParam.size != sizeof(Hmd2::GazeResultParameter) || size != resultSize) return Hmd2::ParameterInvalid;
     std::lock_guard lock(stateMutex);
     if (openHandle == 0 || localParam.handle != openHandle) return Hmd2::InvalidHandle;
-    NotImplemented_nid_no_patch(name);
     return 0;
 }
 
@@ -221,21 +224,34 @@ static bool Hmd2StoreInvalidGaze(std::byte* result, std::size_t offset, std::siz
 }
 
 int APS5_VABI sceHmd2GazeGetResult(const Hmd2::GazeResultParameter* param, Hmd2::GazeResult* result) {
-    const std::int32_t status = Hmd2GazeHandle(param, result, 0x38, __func__);
-    if (status != Hmd2::InvalidHandle) return status;
-    return Hmd2StoreInvalidGaze(reinterpret_cast<std::byte*>(result), 0x14, 0x38 - 4) ? status : Hmd2::ParameterNull;
+    Hmd2::GazeResultParameter localParam{};
+    const std::int32_t status = Hmd2GazeCheck(param, result, 0x38, localParam);
+    if (status != 0 && status != Hmd2::InvalidHandle) return status;
+    auto* bytes = reinterpret_cast<std::byte*>(result);
+    float direction[3];
+    if (status == 0 && AgcDriverHmdGaze_nid_no_patch(direction)) {
+        std::array<std::byte, 0x38 - 4> image{};
+        const std::uint32_t valid = 1;
+        std::memcpy(image.data() + 4, localParam.reserved, sizeof(localParam.reserved));
+        std::memcpy(image.data() + 0xc, &valid, sizeof(valid));
+        std::memcpy(image.data() + 0x10, direction, sizeof(direction));
+        return CopyGuestOut(bytes + 4, image.data(), image.size()) ? 0 : Hmd2::ParameterNull;
+    }
+    return Hmd2StoreInvalidGaze(bytes, 0x14, 0x38 - 4) ? status : Hmd2::ParameterNull;
 }
 
 int APS5_VABI sceHmd2GazeGetResultForFoveatedRendering(const Hmd2::GazeResultParameter* param, Hmd2::FoveatedRenderingResult* result) {
+    Hmd2::GazeResultParameter localParam{};
+    const std::int32_t status = Hmd2GazeCheck(param, result, 0x18, localParam);
+    if (status != 0 && status != Hmd2::InvalidHandle) return status;
+    auto* bytes = reinterpret_cast<std::byte*>(result);
     float direction[3];
-    if (param != nullptr && result != nullptr && AgcDriverHmdGaze_nid_no_patch(direction)) {
-        result->status = 0;
-        std::memcpy(result->direction, direction, sizeof(direction));
-        return 0;
+    if (status == 0 && AgcDriverHmdGaze_nid_no_patch(direction)) {
+        std::array<std::byte, 0x14 - 4> image{};
+        std::memcpy(image.data() + 4, direction, sizeof(direction));
+        return CopyGuestOut(bytes + 4, image.data(), image.size()) ? 0 : Hmd2::ParameterNull;
     }
-    const std::int32_t status = Hmd2GazeHandle(param, result, 0x18, __func__);
-    if (status != Hmd2::InvalidHandle) return status;
-    return Hmd2StoreInvalidGaze(reinterpret_cast<std::byte*>(result), 8, 0x18 - 8) ? status : Hmd2::ParameterNull;
+    return Hmd2StoreInvalidGaze(bytes, 8, 0x18 - 8) ? status : Hmd2::ParameterNull;
 }
 
 std::int32_t APS5_VABI sceHmd2GetDeviceInformation(Hmd2::DeviceInformation* info) {

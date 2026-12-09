@@ -63,6 +63,7 @@ struct Runtime {
     std::vector<std::string> deviceExtensions;
 
     XrSession session = XR_NULL_HANDLE;
+    XrSpace localSpace = XR_NULL_HANDLE;
     XrSpace space = XR_NULL_HANDLE;
     XrSpace viewSpace = XR_NULL_HANDLE;
     std::array<Eye, kEyes> eyes;
@@ -498,8 +499,9 @@ void ReadInput(Runtime& rt, XrTime time) {
         XrSpaceLocation grip{XR_TYPE_SPACE_LOCATION};
         XrSpaceLocation aim{XR_TYPE_SPACE_LOCATION};
         constexpr XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if (XR_SUCCEEDED(rt.xrLocateSpace(rt.gripSpaces[hand], rt.viewSpace, time, &grip)) && (grip.locationFlags & valid) == valid
-            && XR_SUCCEEDED(rt.xrLocateSpace(rt.aimSpaces[hand], rt.viewSpace, time, &aim)) && (aim.locationFlags & valid) == valid) {
+        const XrSpace base = Hmd::HeadTracked() ? rt.space : rt.viewSpace;
+        if (XR_SUCCEEDED(rt.xrLocateSpace(rt.gripSpaces[hand], base, time, &grip)) && (grip.locationFlags & valid) == valid
+            && XR_SUCCEEDED(rt.xrLocateSpace(rt.aimSpaces[hand], base, time, &aim)) && (aim.locationFlags & valid) == valid) {
             controller.tracked = 1;
             StorePose(grip.pose, controller.grip);
             StorePose(aim.pose, controller.aim);
@@ -516,6 +518,24 @@ void ReadInput(Runtime& rt, XrTime time) {
             rt.xrApplyHapticFeedback(rt.session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
         }
     }
+}
+
+void Recenter(Runtime& rt, XrTime time) {
+    XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+    constexpr XrSpaceLocationFlags valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(rt.xrLocateSpace(rt.viewSpace, rt.localSpace, time, &head)) || (head.locationFlags & valid) != valid) return;
+    const auto& q = head.pose.orientation;
+    const float forwardX = -2.0f * (q.x * q.z + q.w * q.y);
+    const float forwardZ = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+    const float yaw = std::atan2(-forwardX, -forwardZ);
+    XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    info.poseInReferenceSpace.orientation = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+    info.poseInReferenceSpace.position = head.pose.position;
+    XrSpace recentered = XR_NULL_HANDLE;
+    if (!Check(rt.xrCreateReferenceSpace(rt.session, &info, &recentered), "xrCreateReferenceSpace recenter")) return;
+    if (rt.space != rt.localSpace) rt.xrDestroySpace(rt.space);
+    rt.space = recentered;
 }
 
 void ReadGaze(Runtime& rt, XrTime time) {
@@ -569,6 +589,7 @@ void FrameLoop(std::stop_token stop, Runtime* rt) {
         if (!Check(rt->xrWaitFrame(rt->session, &waitInfo, &frame), "xrWaitFrame")) return;
         XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
         if (!Check(rt->xrBeginFrame(rt->session, &beginInfo), "xrBeginFrame")) return;
+        if (Hmd::TakeRecenter()) Recenter(*rt, frame.predictedDisplayTime);
         ReadInput(*rt, frame.predictedDisplayTime);
         ReadGaze(*rt, frame.predictedDisplayTime);
         if (frame.shouldRender && visible) {
@@ -719,11 +740,12 @@ bool StartSession(const SessionVulkan& vk) {
     spaceInfo.poseInReferenceSpace.orientation.w = 1.0f;
     XrReferenceSpaceCreateInfo viewInfo = spaceInfo;
     viewInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
-    if (!Check(rt.xrCreateReferenceSpace(rt.session, &spaceInfo, &rt.space), "xrCreateReferenceSpace") || !Check(rt.xrCreateReferenceSpace(rt.session, &viewInfo, &rt.viewSpace), "xrCreateReferenceSpace view") || !CreateSwapchains(rt)) {
+    if (!Check(rt.xrCreateReferenceSpace(rt.session, &spaceInfo, &rt.localSpace), "xrCreateReferenceSpace") || !Check(rt.xrCreateReferenceSpace(rt.session, &viewInfo, &rt.viewSpace), "xrCreateReferenceSpace view") || !CreateSwapchains(rt)) {
         rt.xrDestroySession(rt.session);
         rt.session = XR_NULL_HANDLE;
         return false;
     }
+    rt.space = rt.localSpace;
     if (!CreateInput(rt)) APS5_LOG_OUT("[openxr] controller input is unavailable", 0);
     rt.running = true;
     rt.loop = Libc::StartHostJThread(&FrameLoop, &rt);
@@ -761,7 +783,8 @@ void DestroyRuntime(Runtime* rt) {
         for (const auto space : rt->gripSpaces) if (space != XR_NULL_HANDLE) rt->xrDestroySpace(space);
         for (const auto space : rt->aimSpaces) if (space != XR_NULL_HANDLE) rt->xrDestroySpace(space);
         if (rt->viewSpace != XR_NULL_HANDLE) rt->xrDestroySpace(rt->viewSpace);
-        if (rt->space != XR_NULL_HANDLE) rt->xrDestroySpace(rt->space);
+        if (rt->space != XR_NULL_HANDLE && rt->space != rt->localSpace) rt->xrDestroySpace(rt->space);
+        if (rt->localSpace != XR_NULL_HANDLE) rt->xrDestroySpace(rt->localSpace);
         rt->xrDestroySession(rt->session);
     }
     if (rt->actionSet != XR_NULL_HANDLE) rt->xrDestroyActionSet(rt->actionSet);
@@ -775,4 +798,8 @@ void DestroyRuntime(Runtime* rt) {
 
 extern "C" bool AgcDriverOpenXrSessionActive_nid_no_patch() {
     return AgcDriver::OpenXr::SessionActive();
+}
+
+extern "C" bool AgcDriverOpenXrHeadsetAvailable_nid_no_patch() {
+    return AgcDriver::OpenXr::Requested() && AgcDriver::OpenXr::Prepare();
 }
