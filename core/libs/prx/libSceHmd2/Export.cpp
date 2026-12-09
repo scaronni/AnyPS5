@@ -9,6 +9,7 @@
 #include "prx/libSceHmd/Hmd.hpp"
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libSceUserService/UserService.hpp"
+#include "prx/libSceAgcDriver/Execution/include/OpenXr.hpp"
 #include "SceTypes.hpp"
 
 #include <array>
@@ -247,7 +248,6 @@ int APS5_VABI sceHmd2ReprojectionBeginFrame(std::uint64_t frameId) {
         std::lock_guard lock(reprojectionMutex);
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
@@ -256,7 +256,6 @@ int APS5_VABI sceHmd2ReprojectionDisableMirroring() {
         std::lock_guard lock(reprojectionMutex);
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
@@ -265,7 +264,6 @@ int APS5_VABI sceHmd2ReprojectionDisableVrMode() {
         std::lock_guard lock(reprojectionMutex);
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
@@ -274,7 +272,6 @@ int APS5_VABI sceHmd2ReprojectionEnableMirroring(const Hmd2::MirroringParameter*
         std::lock_guard lock(reprojectionMutex);
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
@@ -284,7 +281,7 @@ int APS5_VABI sceHmd2ReprojectionEnableVrMode(std::uint64_t mode) {
     if (mode != Hmd2::OutputMode89_91Hz && mode != Hmd2::OutputMode119_88Hz) {
         return Hmd2::VideoOutInvalidValue;
     }
-    return Hmd2::VideoOutNoDevice;
+    return AgcDriverOpenXrSessionActive_nid_no_patch() ? 0 : Hmd2::VideoOutNoDevice;
 }
 
 Hmd2::SizeAlign APS5_VABI sceHmd2ReprojectionGetMirroringDisplayBufferSizeAlign() {
@@ -353,7 +350,6 @@ int APS5_VABI sceHmd2ReprojectionSetMirroringOption(const Hmd2::MirroringOption*
         std::lock_guard lock(reprojectionMutex);
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
@@ -362,6 +358,7 @@ int APS5_VABI sceHmd2ReprojectionSetParam(std::uint32_t bufferSetId, std::uint64
     (void)frameId;
     (void)reserved;
     if (parameter == nullptr) return Hmd2::VideoOutInvalidAddress;
+    NotImplemented_nid_no_patch(__func__);
     return Hmd2::VideoOutInvalidIndex;
 }
 
@@ -381,7 +378,6 @@ int APS5_VABI sceHmd2ReprojectionSetRenderConfig(std::uint64_t flags, std::uint6
         if (reprojectionState == nullptr) return Hmd2::ReprojectionNotInitialized;
     }
     if ((flags & ~(1ull | (1ull << 32))) != 0 || reserved != 0 || reserved2 != 0) return Hmd2::ParameterInvalid;
-    NotImplemented_nid_no_patch(__func__);
     return 0;
 }
 
