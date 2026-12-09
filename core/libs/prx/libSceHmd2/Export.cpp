@@ -10,6 +10,7 @@
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libSceUserService/UserService.hpp"
 #include "prx/libSceAgcDriver/Execution/include/OpenXrSession.hpp"
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include "SceTypes.hpp"
 
 #include <array>
@@ -370,7 +371,9 @@ int APS5_VABI sceHmd2ReprojectionSetParam(std::uint32_t bufferSetId, std::uint64
     (void)frameId;
     (void)reserved;
     if (parameter == nullptr) return Hmd2::VideoOutInvalidAddress;
-    return Hmd2::VideoOutInvalidIndex;
+    if (!AgcDriverOpenXrSessionActive_nid_no_patch()) return Hmd2::VideoOutInvalidIndex;
+    AgcDriverHmdSubmit_nid_no_patch(bufferSetId);
+    return 0;
 }
 
 int APS5_VABI sceHmd2ReprojectionSetParamWithBuffer(std::uint32_t bufferSetId, std::uint64_t frameId, const Hmd2::ReprojectionBufferedParameter* parameter, std::uint64_t reserved) {
@@ -390,6 +393,7 @@ int APS5_VABI sceHmd2ReprojectionSetRenderConfig(std::uint64_t flags, std::uint6
     }
     if ((flags & ~(1ull | (1ull << 32))) != 0 || reserved != 0 || reserved2 != 0) return Hmd2::ParameterInvalid;
     if (!AgcDriverOpenXrHeadsetAvailable_nid_no_patch()) NotImplemented_nid_no_patch(__func__);
+    AgcDriverHmdSetMonoscopic_nid_no_patch((flags & 1ull) != 0);
     return 0;
 }
 
