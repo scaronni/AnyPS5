@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include "prx/libSceVideoOut/include/Buffer.hpp"
 #include <array>
 #include <cstddef>
@@ -230,6 +231,13 @@ int APS5_VABI sceVideoOutRegisterBuffers2(int handle, int setIndex, int bufferIn
     group.category = hmdCategory ? VIDEO_OUT_BUFFER_ATTRIBUTE_CATEGORY_UNCOMPRESSED : category;
     group.occupied = true;
     const int committed = CommitBufferGroup(__func__, *cfg, setIndex, bufferIndexStart, bufferValues.data(), bufferNum, group);
+    if (hmdCategory && committed >= 0) {
+        std::lock_guard lock(cfg->mutex);
+        for (int i = 0; i < bufferNum; ++i) {
+            const auto display = DescribeVideoOutBuffer(cfg->buffers[bufferIndexStart + i], group);
+            AgcDriverHmdRegisterBuffer_nid_no_patch(static_cast<std::uint32_t>(bufferIndexStart + i), &display);
+        }
+    }
     return committed < 0 ? committed : 0;
 } catch (const ProcessShutdown&) {
     LibcAwaitExit_nid_postfix();

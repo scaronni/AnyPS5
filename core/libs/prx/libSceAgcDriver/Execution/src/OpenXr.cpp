@@ -1,4 +1,6 @@
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include "prx/libc/include/Shutdown.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/OpenXr.hpp"
 
 #include "prx/libc/include/HostThread.hpp"
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -58,6 +61,7 @@ struct Runtime {
 
     XrSession session = XR_NULL_HANDLE;
     XrSpace space = XR_NULL_HANDLE;
+    XrSpace viewSpace = XR_NULL_HANDLE;
     std::array<Eye, kEyes> eyes;
     std::int64_t swapchainFormat = 0;
     std::jthread loop;
@@ -258,6 +262,7 @@ bool RenderBlackFrame(Runtime& rt, const XrFrameState& frame) {
     std::uint32_t located = 0;
     if (!Check(rt.xrLocateViews(rt.session, &locate, &viewState, kEyes, &located, views.data()), "xrLocateViews") || located != kEyes) return false;
     std::array<XrCompositionLayerProjectionView, kEyes> projection{};
+    std::array<VkImage, kEyes> images{};
     for (std::uint32_t eye = 0; eye < kEyes; ++eye) {
         Eye& target = rt.eyes[eye];
         std::uint32_t index = 0;
@@ -266,18 +271,54 @@ bool RenderBlackFrame(Runtime& rt, const XrFrameState& frame) {
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
         wait.timeout = XR_INFINITE_DURATION;
         if (!Check(rt.xrWaitSwapchainImage(target.swapchain, &wait), "xrWaitSwapchainImage")) return false;
-        const bool cleared = ClearBlack(rt, target.images[index]);
+        images[eye] = target.images[index];
+    }
+    bool drawn = false;
+    if (DisplayBuffer buffer; Hmd::Latest(buffer)) {
+        try {
+            drawn = DriverDetail::Driver::Get().HmdBlit(buffer, images, rt.eyes[0].width, rt.eyes[0].height);
+        } catch (const std::exception& error) {
+            static std::atomic<bool> reported{false};
+            if (!reported.exchange(true)) APS5_LOG_OUT("[openxr] eye image copy failed: %s", error.what());
+        }
+    }
+    static bool reportedFirst = false;
+    if (drawn && !reportedFirst) {
+        reportedFirst = true;
+        APS5_LOG_OUT("[openxr] first eye image copied into the headset", 0);
+    }
+    bool cleared = true;
+    if (!drawn) {
+        for (std::uint32_t eye = 0; eye < kEyes; ++eye) cleared = ClearBlack(rt, images[eye]) && cleared;
+    }
+    for (std::uint32_t eye = 0; eye < kEyes; ++eye) {
+        Eye& target = rt.eyes[eye];
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         if (!Check(rt.xrReleaseSwapchainImage(target.swapchain, &release), "xrReleaseSwapchainImage") || !cleared) return false;
         projection[eye].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
         projection[eye].pose = views[eye].pose;
         projection[eye].fov = views[eye].fov;
+        if (drawn) {
+            const float outside = std::atan(Hmd::TanOut), inside = std::atan(Hmd::TanIn);
+            projection[eye].fov = {eye == 0 ? -outside : -inside, eye == 0 ? inside : outside, std::atan(Hmd::TanTop), -std::atan(Hmd::TanBottom)};
+        }
         projection[eye].subImage.swapchain = target.swapchain;
         projection[eye].subImage.imageRect = {{0, 0}, {static_cast<std::int32_t>(target.width), static_cast<std::int32_t>(target.height)}};
         projection[eye].subImage.imageArrayIndex = 0;
     }
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.space = rt.space;
+    if (drawn) {
+        std::array<XrView, kEyes> headViews{XrView{XR_TYPE_VIEW}, XrView{XR_TYPE_VIEW}};
+        XrViewLocateInfo headLocate = locate;
+        headLocate.space = rt.viewSpace;
+        XrViewState headState{XR_TYPE_VIEW_STATE};
+        std::uint32_t headLocated = 0;
+        if (XR_SUCCEEDED(rt.xrLocateViews(rt.session, &headLocate, &headState, kEyes, &headLocated, headViews.data())) && headLocated == kEyes) {
+            layer.space = rt.viewSpace;
+            for (std::uint32_t eye = 0; eye < kEyes; ++eye) projection[eye].pose = headViews[eye].pose;
+        }
+    }
     layer.viewCount = kEyes;
     layer.views = projection.data();
     const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer)};
@@ -468,7 +509,9 @@ bool StartSession(const SessionVulkan& vk) {
     XrReferenceSpaceCreateInfo spaceInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     spaceInfo.poseInReferenceSpace.orientation.w = 1.0f;
-    if (!Check(rt.xrCreateReferenceSpace(rt.session, &spaceInfo, &rt.space), "xrCreateReferenceSpace") || !CreateSwapchains(rt)) {
+    XrReferenceSpaceCreateInfo viewInfo = spaceInfo;
+    viewInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    if (!Check(rt.xrCreateReferenceSpace(rt.session, &spaceInfo, &rt.space), "xrCreateReferenceSpace") || !Check(rt.xrCreateReferenceSpace(rt.session, &viewInfo, &rt.viewSpace), "xrCreateReferenceSpace view") || !CreateSwapchains(rt)) {
         rt.xrDestroySession(rt.session);
         rt.session = XR_NULL_HANDLE;
         return false;
@@ -505,6 +548,7 @@ void DestroyRuntime(Runtime* rt) {
         for (auto& eye : rt->eyes) {
             if (eye.swapchain != XR_NULL_HANDLE) rt->xrDestroySwapchain(eye.swapchain);
         }
+        if (rt->viewSpace != XR_NULL_HANDLE) rt->xrDestroySpace(rt->viewSpace);
         if (rt->space != XR_NULL_HANDLE) rt->xrDestroySpace(rt->space);
         rt->xrDestroySession(rt->session);
     }
