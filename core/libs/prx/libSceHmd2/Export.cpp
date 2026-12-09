@@ -1,3 +1,5 @@
+#include <cmath>
+#include <algorithm>
 #include "prx/libSceHmd2/include/LegacyExports.hpp"
 #include "prx/libSceHmd2/include/Api.hpp"
 #include "prx/libSceHmd2/Hmd2.hpp"
@@ -116,7 +118,16 @@ std::int32_t GetDeviceInformation(Hmd2::DeviceInformation* info) {
     if (!initialized) {
         return CopyGuestOut(info, &localInfo, sizeof(localInfo)) ? Hmd2::NotInitialized : Hmd2::ParameterNull;
     }
-    localInfo.status = AgcDriverOpenXrSessionActive_nid_no_patch() ? Hmd2::DeviceStatus::Ready : Hmd2::DeviceStatus::NotDetected;
+    localInfo.status = Hmd2::DeviceStatus::NotDetected;
+    if (AgcDriverOpenXrSessionActive_nid_no_patch()) {
+        localInfo.status = Hmd2::DeviceStatus::Ready;
+        localInfo.hmuMount = 1;
+        float poses[21];
+        const bool tracked = AgcDriverHmdHeadPoses_nid_no_patch(poses);
+        const float dx = poses[10] - poses[17], dy = poses[11] - poses[18], dz = poses[12] - poses[19];
+        const float millimeters = tracked ? 1000.0f * std::sqrt(dx * dx + dy * dy + dz * dz) : 63.0f;
+        localInfo.lensSeparationDistance = static_cast<std::uint8_t>(std::clamp(millimeters, 50.0f, 75.0f));
+    }
     if (ApplicationCompiledSdkVersion() < Hmd2::UserIdSdkVersion) localInfo.userId = -1;
     localInfo.panelWidth = 4000;
     localInfo.panelHeight = 2040;

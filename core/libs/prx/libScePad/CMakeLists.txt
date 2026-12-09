@@ -5,6 +5,7 @@ add_library(libScePad SHARED EXCLUDE_FROM_ALL
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HostVolumeState.cpp
 )
 target_include_directories(libScePad PRIVATE ${LIBS_INCLUDE_DIR})
+target_link_libraries(libScePad PRIVATE libSceAgcDriver)
 set_target_properties(libScePad PROPERTIES CXX_EXTENSIONS OFF)
 configure_windows_unwind(libScePad)
 
