@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include "prx/libc/include/General.hpp"
@@ -48,6 +50,67 @@ constexpr int PAD_ERROR_NOT_PERMITTED = static_cast<int>(0x80920101);
 std::array<std::atomic_bool, PAD_MAX_CONTROLLERS> g_opened{};
 std::array<std::atomic_bool, PAD_MAX_CONTROLLERS> g_everOpened{};
 std::atomic_bool g_remoteOpened{false};
+constexpr int PAD_PORT_TYPE_VR_LEFT = 3;
+constexpr int PAD_PORT_TYPE_VR_RIGHT = 4;
+constexpr int PAD_VR_HANDLE_BASE = 0x40;
+std::array<std::atomic_bool, 2> g_vrOpened{};
+
+bool VrHandle(int handle) {
+    return handle >= PAD_VR_HANDLE_BASE && handle < PAD_VR_HANDLE_BASE + 2 && g_vrOpened[handle - PAD_VR_HANDLE_BASE];
+}
+
+void WriteDefaultData(PadData* data);
+
+std::uint8_t StickAxis(float value) {
+    return static_cast<std::uint8_t>(std::clamp(128.0f + value * 127.0f, 0.0f, 255.0f));
+}
+
+bool FillVrFromHeadset(bool left, PadVrControllerData& state) {
+    AgcDriverHmdController controller{};
+    if (!AgcDriverHmdController_nid_no_patch(left ? 0 : 1, &controller)) return false;
+    AgcDriverHmdController other{};
+    const bool otherMenu = !left && AgcDriverHmdController_nid_no_patch(0, &other) && (other.buttons & AgcDriver::Hmd::ControllerMenu) != 0;
+    enum : std::uint32_t { L3 = 0x2, R3 = 0x4, Options = 0x8, L2 = 0x100, R2 = 0x200, L1 = 0x400, R1 = 0x800, Triangle = 0x1000, Circle = 0x2000, Cross = 0x4000, Square = 0x8000 };
+    const auto bit = [](bool on, std::uint32_t button) { return on ? button : 0u; };
+    const bool primary = (controller.buttons & AgcDriver::Hmd::ControllerPrimary) != 0;
+    const bool secondary = (controller.buttons & AgcDriver::Hmd::ControllerSecondary) != 0;
+    const bool stickClick = (controller.buttons & AgcDriver::Hmd::ControllerStickClick) != 0;
+    const bool menu = (controller.buttons & AgcDriver::Hmd::ControllerMenu) != 0 || otherMenu;
+    static std::array<bool, 2> gripHeld{};
+    static std::array<bool, 2> triggerHeld{};
+    const std::size_t hand = left ? 0 : 1;
+    gripHeld[hand] = controller.squeeze > (gripHeld[hand] ? 0.6f : 0.8f);
+    triggerHeld[hand] = controller.trigger > (triggerHeld[hand] ? 0.6f : 0.8f);
+    const bool grip = gripHeld[hand];
+    const bool trigger = triggerHeld[hand];
+    state.buttons = left
+        ? bit(primary, Square) | bit(secondary, Triangle) | bit(grip, L1) | bit(trigger, L2) | bit(stickClick, L3)
+        : bit(primary, Cross) | bit(secondary, Circle) | bit(grip, R1) | bit(trigger, R2) | bit(stickClick, R3) | bit(menu, Options);
+    state.stick[0] = StickAxis(controller.stick[0]);
+    state.stick[1] = StickAxis(-controller.stick[1]);
+    state.triggers[0] = static_cast<std::uint8_t>(std::clamp(controller.trigger * 255.0f, 0.0f, 255.0f));
+    for (int i = 0; i < 4; ++i) state.orientation[i] = controller.grip[3 + i];
+    if (controller.tracked == 0) state.orientation[3] = 1.0f;
+    return true;
+}
+
+void FillVrState(int handle, PadVrControllerData& state) {
+    state = PadVrControllerData{};
+    if (!VrHandle(handle)) return;
+    state.connected = 1;
+    state.connectedCount = 2;
+    state.timestamp = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (FillVrFromHeadset(handle == PAD_VR_HANDLE_BASE, state)) return;
+    PadData pad;
+    WriteDefaultData(&pad);
+    if (Pad::Read(&pad, 1, 0) < 1) WriteDefaultData(&pad);
+    const bool left = handle == PAD_VR_HANDLE_BASE;
+    state.buttons = pad.buttons;
+    state.stick[0] = left ? pad.left_stick_x : pad.right_stick_x;
+    state.stick[1] = left ? pad.left_stick_y : pad.right_stick_y;
+    state.triggers[0] = left ? pad.analog_buttons_l2 : pad.analog_buttons_r2;
+    state.orientation[3] = 1.0f;
+}
 std::array<std::atomic<int>, PAD_SPECIAL_HANDLE_COUNT> g_specialUsers{};
 std::atomic_bool g_initialized{false};
 std::atomic_bool g_particularMode{false};
@@ -142,6 +205,10 @@ static_assert(sizeof(PadMotionSensorPosition) == 12);
 extern "C" {
 
 int APS5_VABI scePadClose_nid_postfix(int handle) {
+ if (VrHandle(handle)) {
+  g_vrOpened[handle - PAD_VR_HANDLE_BASE] = false;
+  return PAD_OK;
+ }
  if (RemoteHandle(handle)) {
   g_remoteOpened = false;
   return PAD_OK;
@@ -157,18 +224,22 @@ int APS5_VABI scePadClose_nid_postfix(int handle) {
 }
 
 int APS5_VABI scePadVrControllerSetVibration(std::int32_t handle, std::uint8_t intensity) {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
+    if (!VrHandle(handle)) return PAD_ERROR_INVALID_HANDLE;
+    AgcDriverHmdHaptic_nid_no_patch(static_cast<std::uint32_t>(handle - PAD_VR_HANDLE_BASE), static_cast<float>(intensity) / 255.0f);
+    return PAD_OK;
 }
 
 int APS5_VABI scePadVrControllerSetVibrationMode(std::int32_t handle, std::uint32_t mode) {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
+    (void)handle;
+    (void)mode;
+    return PAD_OK;
 }
 
 int APS5_VABI scePadVrControllerReadCombinedState(std::int32_t leftHandle, std::int32_t rightHandle, PadVrControllerCombinedState* state) {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
+    (void)leftHandle;
+    (void)rightHandle;
+    (void)state;
+    return PAD_ERROR_INVALID_HANDLE;
 }
 
 int APS5_VABI scePadDeviceClassGetExtendedInformation(int handle, PadDeviceClassExtendedInformation* info) {
@@ -235,6 +306,10 @@ int APS5_VABI scePadGetControllerInformation(int handle, PadControllerInformatio
 }
 
 int APS5_VABI scePadGetHandle(int user_id, int type, int index) {
+ if (type == PAD_PORT_TYPE_VR_LEFT || type == PAD_PORT_TYPE_VR_RIGHT) {
+  const int slot = type - PAD_PORT_TYPE_VR_LEFT;
+  return user_id >= 0 && index == 0 && g_vrOpened[slot] ? PAD_VR_HANDLE_BASE + slot : PAD_ERROR_DEVICE_NO_HANDLE;
+ }
  if (!ValidPort(user_id, type, index)) return PAD_ERROR_DEVICE_NO_HANDLE;
  if (type == PAD_PORT_TYPE_SPECIAL) return SpecialHandleOf(user_id);
  if (SystemRemote(user_id, type)) return g_remoteOpened ? PAD_REMOTE_HANDLE : PAD_ERROR_DEVICE_NO_HANDLE;
@@ -365,7 +440,13 @@ int APS5_VABI scePadInit_nid_postfix(void) {
 
 int APS5_VABI scePadOpen_nid_postfix(int userId, int type, int index, const void* param) {
  (void)param;
- const bool unknownType = type == 3 || type == 4;
+ if (type == PAD_PORT_TYPE_VR_LEFT || type == PAD_PORT_TYPE_VR_RIGHT) {
+  if (userId < 0) return PAD_ERROR_INVALID_USER_ID;
+  if (index != 0) return PAD_ERROR_INVALID_PORT_INDEX;
+  const int slot = type - PAD_PORT_TYPE_VR_LEFT;
+  return g_vrOpened[slot].exchange(true) ? PAD_ERROR_ALREADY_OPENED : PAD_VR_HANDLE_BASE + slot;
+ }
+ const bool unknownType = false;
  const bool knownType = type == PAD_PORT_TYPE_STANDARD || type == PAD_PORT_TYPE_SPECIAL || SystemRemote(userId, type);
  if (!unknownType && !knownType) return PAD_ERROR_INVALID_ARG;
  if (userId < 0) return PAD_ERROR_INVALID_USER_ID;
@@ -589,35 +670,44 @@ int APS5_VABI scePadSetVibrationTriggerEffectWeakWhileEmbeddedMicInUse(bool enab
 }
 
 int APS5_VABI scePadVrControllerGetDeviceInformation(std::int32_t handle, PadVrControllerDeviceInformation* info) {
- NotImplemented_nid_no_patch(__func__);
- return 0;
+    (void)info;
+    return VrHandle(handle) ? PAD_OK : PAD_ERROR_INVALID_HANDLE;
 }
 
 int APS5_VABI scePadVrControllerRead(std::int32_t handle, PadVrControllerData* data, std::int32_t count) {
- NotImplemented_nid_no_patch(__func__);
- return 0;
+ if (data == nullptr || count < 1) return PAD_ERROR_INVALID_ARG;
+ PadVrControllerData state;
+ FillVrState(handle, state);
+ if (!GuestCopyOut_nid_no_patch(data, &state, sizeof(state))) return PAD_ERROR_INVALID_ARG;
+ return 1;
 }
 
 int APS5_VABI scePadVrControllerGetTriggerEffectState(std::int32_t leftHandle, std::int32_t rightHandle, PadTriggerEffectStateInformation* states) {
- NotImplemented_nid_no_patch(__func__);
- return 0;
+    (void)leftHandle;
+    (void)rightHandle;
+    (void)states;
+    return PAD_OK;
 }
 
 int APS5_VABI scePadVrControllerReadState(int handle, PadVrControllerData* state) {
- (void)handle;
- (void)state;
- NotImplemented_nid_no_patch(__func__);
- return 0;
+ if (state == nullptr) return PAD_ERROR_INVALID_ARG;
+ PadVrControllerData local;
+ FillVrState(handle, local);
+ if (!GuestCopyOut_nid_no_patch(state, &local, sizeof(local))) return PAD_ERROR_INVALID_ARG;
+ return PAD_OK;
 }
 
 int APS5_VABI scePadVrControllerSetTriggerEffect(std::int32_t handle, const PadVrTriggerEffect* effect) {
- NotImplemented_nid_no_patch(__func__);
- return 0;
+    (void)handle;
+    (void)effect;
+    return PAD_OK;
 }
 
 int APS5_VABI scePadVrControllerSetTriggerEffects(std::int32_t leftHandle, std::int32_t rightHandle, const PadVrTriggerEffects* effects) {
- NotImplemented_nid_no_patch(__func__);
- return 0;
+    (void)leftHandle;
+    (void)rightHandle;
+    (void)effects;
+    return PAD_OK;
 }
 
 int APS5_VABI scePadIsRemoteController(int handle, bool* remote) {
@@ -643,8 +733,10 @@ int APS5_VABI scePadUnknown_n3kSX62fgNo() {
 }
 
 int APS5_VABI scePadVrControllerGetTriggerEffectStates(std::int32_t leftHandle, std::int32_t rightHandle, PadTriggerEffectStateInformation* states) {
-    NotImplemented_nid_no_patch(__func__);
-    return 0;
+    (void)leftHandle;
+    (void)rightHandle;
+    (void)states;
+    return PAD_OK;
 }
 
 int APS5_VABI scePadGetAccessibilityControllerState(int handle, std::uint32_t* state) {
