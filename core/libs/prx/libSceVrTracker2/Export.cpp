@@ -4,7 +4,7 @@
 #include <algorithm>
 #include "prx/libSceVrTracker2/include/Api.hpp"
 #include "prx/libSceHmd2/libSceHmd2.hpp"
-#include "prx/libSceAgcDriver/Execution/include/OpenXr.hpp"
+#include "prx/libSceAgcDriver/Execution/include/OpenXrSession.hpp"
 #include "prx/libSceAgcDriver/Execution/include/HmdOutput.hpp"
 #include <array>
 #include <atomic>
@@ -96,6 +96,7 @@ std::int32_t NotReady(const char* function) {
 std::int32_t Recenter(const char* function, std::int32_t deviceHandle) {
     if (state.load() != HeadsetReady) return VR_TRACKER2_ERROR_NOT_INITIALIZED;
     std::fprintf(stderr, "[vrtracker2] %s(0x%x): recenter requested\n", function, deviceHandle);
+    if (deviceHandle == HeadHandle) AgcDriverHmdRecenter_nid_no_patch();
     return SCE_OK;
 }
 
@@ -279,7 +280,9 @@ std::int32_t APS5_VABI sceVrTracker2LocateCoordinateSystem(std::uint32_t coordin
 }
 
 std::int32_t APS5_VABI sceVrTracker2RegisterDevice(std::uint32_t deviceType, std::int32_t deviceHandle) {
-    return state.load() == HeadsetReady ? SCE_OK : VR_TRACKER2_ERROR_NOT_INITIALIZED;
+    if (state.load() != HeadsetReady) return VR_TRACKER2_ERROR_NOT_INITIALIZED;
+    if (deviceHandle == HeadHandle) AgcDriverHmdTrackHead_nid_no_patch(true);
+    return SCE_OK;
 }
 
 std::int32_t APS5_VABI sceVrTracker2ResetLocalCoordinate(std::int32_t deviceHandle) {
@@ -293,7 +296,9 @@ std::int32_t APS5_VABI sceVrTracker2SetCoordinateSystem(std::uint32_t system) {
 }
 
 std::int32_t APS5_VABI sceVrTracker2UnregisterDevice(std::int32_t deviceHandle) {
-    return state.load() == HeadsetReady ? SCE_OK : VR_TRACKER2_ERROR_NOT_INITIALIZED;
+    if (state.load() != HeadsetReady) return VR_TRACKER2_ERROR_NOT_INITIALIZED;
+    if (deviceHandle == HeadHandle) AgcDriverHmdTrackHead_nid_no_patch(false);
+    return SCE_OK;
 }
 
 std::int32_t APS5_VABI sceVrTracker2QueryMemory(const VrTracker2MemoryParameter* parameter, VrTracker2MemoryRequirement* requirement) {
