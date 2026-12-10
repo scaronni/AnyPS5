@@ -222,6 +222,10 @@ bool BarycentricPatches(const State& state, std::span<const CompiledShader> shad
     return !state.rectList && state.stages.path == ShaderPath::Vertex && std::any_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::TessellationControl; });
 }
 
+bool StereoGeometryStage(const State& state, std::span<const CompiledShader> shaders) {
+    return state.stereoViewport != 0u && state.stages.path == ShaderPath::Vertex && !shaders.empty() && shaders.back().program != nullptr && !shaders.back().program->barycentricEmulation.active;
+}
+
 bool ForwardsVertexLayer(const State& state, std::span<const CompiledShader> shaders) {
     return state.rectList || BarycentricPatches(state, shaders);
 }
@@ -1228,7 +1232,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         VkPipelineViewportDepthClipControlCreateInfoEXT depthClip{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT};
         depthClip.negativeOneToOne = state.negativeOneToOne;
         if (state.negativeOneToOne) viewports.pNext = &depthClip;
-        Require(!patches || state.extraViewports.empty(), "a viewport index through the barycentric patch stages is unsupported");
+        Require(!patches || state.extraViewports.empty() || state.stereoViewport != 0u, "a viewport index through the barycentric patch stages is unsupported");
         viewports.viewportCount = ViewportCount(state);
         viewports.scissorCount = ViewportCount(state);
         PipelineLibraryKeys keys;
