@@ -197,6 +197,7 @@ struct State {
     std::uint32_t meshLayerCount = 0xffffffffu;
     std::uint32_t layerExports = 0;
     std::uint32_t viewportExports = 0;
+    std::uint32_t stereoViewport = 0;
     VkPrimitiveTopology topology;
     bool primitiveRestart = false;
     VkViewport viewport;
@@ -248,7 +249,7 @@ struct State {
 
 // PA_CL_VS_OUT_CNTL bits that place position exports (clip and cull distances, the misc and the two
 // distance vectors); a vertex program that exports pos1..pos3 depends on them.
-inline constexpr std::uint32_t PositionExportLayoutBits = 0xffffu | (1u << 21u) | (1u << 22u) | (1u << 23u);
+inline constexpr std::uint32_t PositionExportLayoutBits = 0xffffu | (1u << 21u) | (1u << 22u) | (1u << 23u) | (1u << 24u);
 inline constexpr std::uint32_t ViewportIndexExport = 1u << 19u;
 inline constexpr std::uint32_t MaxViewports = 16;
 

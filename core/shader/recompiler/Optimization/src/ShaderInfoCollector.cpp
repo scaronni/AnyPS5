@@ -518,6 +518,9 @@ void CollectOutputs(const IrProgram& program, ShaderStageInputInfo inputInfo, Sh
                         if (output.layer) {
                             AddOutput(info, StageOutputKind::Layer, 0, 0, "gl_Layer");
                         }
+                        if (output.stereoX && program.Resources().stage == IrShaderStage::Vertex) {
+                            AddOutput(info, StageOutputKind::StereoX, StereoXLocation, StereoXLocation, "out_stereo_x");
+                        }
                         if (output.clipDistance != std::numeric_limits<std::uint32_t>::max()) {
                             AddOutput(info, StageOutputKind::ClipDistance, output.clipDistance, 0, "gl_ClipDistance");
                         }
