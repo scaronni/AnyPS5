@@ -119,6 +119,7 @@ struct Module {
             return;
         }
         if (stage == Stage::Geometry) {
+            if (viewportOutput && ((input && value == spv::BuiltInInvocationId && (Signature(type) == "i32" || Signature(type) == "u32")) || (!input && value == spv::BuiltInViewportIndex && Signature(type) == "u32") || value == spv::BuiltInClipDistance)) return;
             Require(value == spv::BuiltInPosition && Signature(type) == "f32x4" && (input || !position), "unsupported geometry built-in");
             if (!input) position = true;
             return;
@@ -293,9 +294,9 @@ Module Inspect(const CompiledShader& compiled, const State& state, const VkPhysi
                     capability == spv::CapabilityImage1D ||
                     capability == spv::CapabilityImageGatherExtended ||
                     capability == spv::CapabilityImageQuery ||
-                    (mesh && module.viewportOutput && capability == spv::CapabilityMultiViewport) ||
+                    ((mesh || geometry) && module.viewportOutput && capability == spv::CapabilityMultiViewport) ||
                     (shaderResourceMinLod && capability == spv::CapabilityMinLod) ||
-                    ((vertex || control || evaluation || mesh) && shaderClipDistance && capability == spv::CapabilityClipDistance) ||
+                    ((vertex || control || evaluation || mesh || (geometry && module.viewportOutput)) && shaderClipDistance && capability == spv::CapabilityClipDistance) ||
                     (vertex && capability == spv::CapabilityDrawParameters) ||
                     (fragment && geometryShader && capability == spv::CapabilityGeometry) ||
                     (fragment && sampleRateShading && capability == spv::CapabilitySampleRateShading) ||
@@ -508,7 +509,7 @@ Module Inspect(const CompiledShader& compiled, const State& state, const VkPhysi
         Require(module.modes.size() == 3, "unsupported tessellation-evaluation execution mode");
     } else if (geometry) {
         mode(spv::ExecutionModeTriangles, {});
-        mode(spv::ExecutionModeInvocations, {1u});
+        mode(spv::ExecutionModeInvocations, {state.stereoViewport != 0u && !state.tessellationCapture ? 2u : 1u});
         mode(state.tessellationCapture ? spv::ExecutionModeOutputPoints : spv::ExecutionModeOutputTriangleStrip, {});
         mode(spv::ExecutionModeOutputVertices, {state.tessellationCapture ? 1u : 3u});
         Require(module.modes.size() == 4, "unsupported geometry execution mode");
@@ -707,8 +708,8 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
     Require(geometry || shaders.size() == (tessellation || state.rectList || patches ? 4u : 2u), "incorrect graphics stage count");
     if (patches) Require(state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, "emulated barycentrics through tessellation require a triangle list or strip");
     if (geometry) {
-        Require(shaders.back().program != nullptr && shaders.back().program->barycentricEmulation.active, "a geometry stage is generated only for emulated barycentrics");
-        Require(state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, "emulated barycentrics require triangle primitives");
+        Require(shaders.back().program != nullptr && (shaders.back().program->barycentricEmulation.active || state.stereoViewport != 0u), "a geometry stage is generated only for emulated barycentrics or hardware stereo");
+        Require(state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, "a generated geometry stage requires triangle primitives");
     }
     const std::array<Stage, 4> tessStages{Stage::Local, Stage::TessellationControl, Stage::TessellationEvaluation, captured ? Stage::Geometry : Stage::Fragment};
     static_cast<void>(AssemblePushConstants(shaders));

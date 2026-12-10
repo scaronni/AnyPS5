@@ -41,6 +41,15 @@ void NormalizeUnusedViewportDepth(State& state, const ShaderRecompiler::ShaderPi
 }
 
 void ApplyViewportIndex(const Context& context, State& state) {
+    if (state.viewportExports == 0u && state.stereoViewport != 0u) {
+        const bool vertex = state.stages.path == ShaderPath::Vertex && !state.stages.tessellation && !state.rectList && !state.stages.mesh.has_value();
+        if (context.multiViewport && context.geometryShader && vertex && (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)) return;
+        if (!state.viewportScissors.empty()) state.scissor = state.viewportScissors.front();
+        state.stereoViewport = 0u;
+        state.extraViewports.clear();
+        state.viewportScissors.clear();
+        return;
+    }
     if (state.viewportExports == 0u) return;
     const bool vertex = state.stages.path == ShaderPath::Vertex && !state.stages.tessellation && !state.rectList && !state.stages.mesh.has_value();
     const bool direct = (vertex && context.viewportIndexLayer) || state.stages.mesh.has_value();
@@ -203,6 +212,7 @@ VkConservativeRasterizationModeEXT decodeConservativeRasterization(const QueueSt
 // The register rules DecodeState and DrawRejection share (the precheck must reject exactly what
 // DecodeState would): the masks whose set bits are unsupported, and the depth-control verdict.
 constexpr std::uint32_t LayerExports = (1u << 18u) | (1u << 19u) | (1u << 21u) | (1u << 24u);
+constexpr std::uint32_t StereoSideBusExports = (1u << 21u) | (1u << 24u);
 constexpr std::uint32_t ClipCullExports = 0xffffu | (1u << 22u) | (1u << 23u);
 
 std::uint32_t inactiveVertexPointSize(const QueueState& queue) {
@@ -2071,7 +2081,8 @@ State DecodeState(const QueueState& queue, bool vertexWorkgroup) {
     result.pixelEarlyZ = !PixelProgramSkipped(queue) && PixelEarlyZ(read(cx, 0x203));
     result.pixelKill = !PixelProgramSkipped(queue) && (read(cx, 0x203) & 0x40u) != 0;
     result.viewportExports = read(cx, 0x207) & ViewportIndexExport;
-    if ((read(cx, 0x207) & LayerExports & ~result.layerExports & ~result.viewportExports & ~(1u << 21u)) != 0) {
+    if (const auto stereo = find(cx, 0x210); stereo != cx.end() && (read(cx, 0x207) & StereoSideBusExports) == StereoSideBusExports) result.stereoViewport = (stereo->second >> 19u) & 0xfu;
+    if ((read(cx, 0x207) & LayerExports & ~result.layerExports & ~result.viewportExports & ~(1u << 21u) & ~(result.stereoViewport != 0u ? 1u << 24u : 0u)) != 0) {
         static bool reported = false;
         if (!reported) {
             reported = true;
@@ -2118,7 +2129,7 @@ State DecodeState(const QueueState& queue, bool vertexWorkgroup) {
     if ((read(cx, 0x292) & 2u) != 0) intersect(result.scissor, cx, 0x94, false);
     if (collapsed) result.scissor.extent = {0, 0};
     APS5_LOG_OUT_DEBUG("Scissor offset=(%d,%d) extent=%ux%u", result.scissor.offset.x, result.scissor.offset.y, result.scissor.extent.width, result.scissor.extent.height);
-    if (result.viewportExports != 0u) {
+    if (result.viewportExports != 0u || result.stereoViewport != 0u) {
         const auto clearControl = find(cx, 0x000);
         const bool depthClear = result.depth && clearControl != cx.end() && (clearControl->second & 1u) != 0;
         result.viewportScissors.assign(1, result.scissor);

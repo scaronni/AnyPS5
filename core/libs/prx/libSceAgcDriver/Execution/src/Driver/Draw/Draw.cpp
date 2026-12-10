@@ -34,9 +34,11 @@
 #include <atomic>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <typeinfo>
 #include <utility>
 
@@ -1334,6 +1336,23 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                 indirectCpu = Graphics::IndirectDrawPath::StripPatches;
                 if (EmptyIndirectSkip()) CpuIndirectPrograms()[programs.front().binary.codeAddress].classified = true;
             }
+        }
+    } else if (graphics.stereoViewport != 0u && graphics.stages.path == Graphics::ShaderPath::Vertex && !graphics.rectList && programs.size() == 2 && programResults[0] != nullptr && stages.size() == 2) {
+        static std::mutex stereoMutex;
+        static auto& stereoShaders = *new std::map<std::tuple<const ShaderRecompiler::RecompileResult*, std::uint64_t, std::size_t, std::uint32_t>, std::optional<ShaderRecompiler::RecompileResult>>;
+        const auto key = std::tuple{programResults[0], programResults[0]->variantId, programResults[0]->spirv.Words().size(), graphics.stereoViewport};
+        std::lock_guard stereoLock(stereoMutex);
+        auto found = stereoShaders.find(key);
+        if (found == stereoShaders.end()) {
+            const auto geometryLimits = localDevice->GeometryLimits();
+            std::optional<ShaderRecompiler::RecompileResult> shader;
+            if (ShaderRecompiler::StereoGeometryRoute(*programResults[0], localDevice->Target(), geometryLimits)) shader = ShaderRecompiler::BuildStereoGeometryShader(*programResults[0], graphics.stereoViewport, localDevice->Target(), geometryLimits);
+            found = stereoShaders.emplace(key, std::move(shader)).first;
+        }
+        if (found->second.has_value()) {
+            results.reserve(programs.size() + 2u);
+            results.push_back(*found->second);
+            stages.insert(stages.begin() + 1, Graphics::CompiledShader{Stage::Geometry, &results.back(), 0});
         }
     }
     if (tail.queue != nullptr && tail.queue->splitPrepare) return DrawVerdict::Nothing;
