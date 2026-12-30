@@ -108,9 +108,22 @@ using GcnSystemCounterTicks = std::chrono::duration<std::uint64_t, std::ratio<1,
 
 const auto GcnSystemCounterStart = std::chrono::steady_clock::now();
 
+std::uint64_t gpuClockCount() {
+    static const auto divisor = [] {
+        const char* text = std::getenv("APS5_GPU_CLOCK_DIVISOR");
+        if (text == nullptr) return 1ll;
+        const auto value = std::strtoll(text, nullptr, 10);
+        require(value > 0, "APS5_GPU_CLOCK_DIVISOR must be a positive integer");
+        return value;
+    }();
+    static const auto start = std::chrono::steady_clock::now();
+    const std::chrono::nanoseconds elapsed = std::chrono::steady_clock::now() - start;
+    return static_cast<std::uint64_t>((std::chrono::nanoseconds(start.time_since_epoch()) + elapsed / divisor).count() / 10);
+}
+
 std::uint64_t ReleaseMemValue(std::span<const std::uint32_t> packet) {
     const auto dataSelect = packet[2] >> 29u;
-    if (dataSelect == 3) return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 10);
+    if (dataSelect == 3) return gpuClockCount();
     if (dataSelect == 4) return std::chrono::duration_cast<GcnSystemCounterTicks>(std::chrono::steady_clock::now() - GcnSystemCounterStart).count();
     return address(packet[5], packet[6]);
 }
@@ -216,10 +229,6 @@ constexpr std::uint32_t UserConfigRegisterBase = 0xc000;
 
 std::uint32_t copyDataCount(std::span<const std::uint32_t> packet) {
     return (packet[1] & 0x10000u) != 0 ? 2u : 1u;
-}
-
-std::uint64_t gpuClockCount() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 10);
 }
 
 std::uint32_t registerBankBase(std::uint32_t offset) {
