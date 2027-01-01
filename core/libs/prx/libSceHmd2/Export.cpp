@@ -18,6 +18,7 @@
 #include <array>
 #include <cerrno>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -120,6 +121,17 @@ bool CopyGuestOut(void* dst, const void* src, std::size_t size) {
     return ok;
 }
 
+std::uint32_t PanelPixels(std::uint32_t pixels) {
+    static const auto percent = [] {
+        const char* text = std::getenv("APS5_HMD2_PANEL_PERCENT");
+        if (text == nullptr) return 100l;
+        const auto value = std::strtol(text, nullptr, 10);
+        if (value < 50 || value > 200) throw std::runtime_error("APS5_HMD2_PANEL_PERCENT must be between 50 and 200");
+        return value;
+    }();
+    return static_cast<std::uint32_t>(pixels * percent / 100) & ~7u;
+}
+
 std::int32_t GetDeviceInformation(Hmd2::DeviceInformation* info) {
     if (!info) return Hmd2::ParameterNull;
     Hmd2::DeviceInformation localInfo{};
@@ -136,8 +148,8 @@ std::int32_t GetDeviceInformation(Hmd2::DeviceInformation* info) {
         localInfo.lensSeparationDistance = static_cast<std::uint8_t>(std::clamp(millimeters, 50.0f, 75.0f));
     }
     if (ApplicationCompiledSdkVersion() < Hmd2::UserIdSdkVersion) localInfo.userId = -1;
-    localInfo.panelWidth = 4000;
-    localInfo.panelHeight = 2040;
+    localInfo.panelWidth = PanelPixels(4000);
+    localInfo.panelHeight = PanelPixels(2040);
     localInfo.latency90Hz = 5555;
     localInfo.latency120Hz = 4160;
     localInfo.virtualImageDistance = 2.0f;
